@@ -30,13 +30,13 @@
     "format": "prettier --write ."
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "4.0.106",
-    "@ai-sdk/google": "4.0.122",
-    "@ai-sdk/openai": "4.0.121",
-    "@ai-sdk/openai-compatible": "3.0.93",
-    "@ai-sdk/provider": "4.0.39",
-    "@ai-sdk/provider-utils": "5.0.82",
-    "@ai-sdk/xai": "5.0.47"
+    "@ai-sdk/anthropic": "^4.0.115",
+    "@ai-sdk/google": "^4.0.133",
+    "@ai-sdk/openai": "^4.0.130",
+    "@ai-sdk/openai-compatible": "^3.0.100",
+    "@ai-sdk/provider": "^4.0.40",
+    "@ai-sdk/provider-utils": "^5.0.88",
+    "@ai-sdk/xai": "^5.0.57"
   },
   "peerDependencies": {
     "zod": "^3.25.76 || ^4.1.8"
@@ -44,7 +44,7 @@
   "devDependencies": {
     "@tsconfig/bun": "1.0.12",
     "@types/bun": "1.4.5",
-    "ai": "7.0.177",
+    "ai": "7.1.1",
     "typescript": "7.0.2",
     "zod": "4.6.7",
     "prettier": "3.10.2"
@@ -59,7 +59,7 @@
     "llm"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "prettier": {
     "semi": false,
