@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { generateImage, generateText, streamText } from "ai"
+import { embed, generateImage, generateText, streamText } from "ai"
 import { createOpenCode, imageAPI, protocol } from "../src/index.js"
 import { outputLimits } from "../src/models.js"
 
@@ -23,13 +23,74 @@ const sse = (events: ReadonlyArray<unknown>) =>
     headers: { "content-type": "text/event-stream" },
   })
 
-const requests: Array<{ path: string; body: Record<string, unknown> }> = []
+const requests: Array<{ path: string; headers: Headers; body: Record<string, unknown> }> = []
+const responseUsage = {
+  input_tokens: 9,
+  output_tokens: 14,
+  input_tokens_details: { cached_tokens: 0 },
+  output_tokens_details: { reasoning_tokens: 0 },
+  ...billing,
+}
+const geminiUsage = { promptTokenCount: 9, candidatesTokenCount: 14, totalTokenCount: 23, ...billing }
 const server = Bun.serve({
   port: 0,
   async fetch(request) {
     const url = new URL(request.url)
     const body = await request.json()
-    requests.push({ path: url.pathname, body })
+    requests.push({ path: url.pathname, headers: request.headers, body })
+    if (url.pathname.startsWith("/google/v1beta/models/")) {
+      const parts = url.pathname.includes("image")
+        ? [{ inlineData: { mimeType: "image/png", data: "aGk=" } }]
+        : [{ text: "Hi" }]
+      const candidate = { content: { role: "model", parts }, finishReason: "STOP", index: 0 }
+      if (url.pathname.endsWith(":streamGenerateContent"))
+        return sse([{ candidates: [candidate], usageMetadata: geminiUsage }])
+      return Response.json({ candidates: [candidate], usageMetadata: geminiUsage })
+    }
+    if (url.pathname === "/openai/v1/embeddings")
+      return Response.json({
+        object: "list",
+        model: body.model,
+        data: [{ object: "embedding", index: 0, embedding: [0.1, 0.2] }],
+        usage: { prompt_tokens: 9, total_tokens: 9, ...billing },
+      })
+    if (url.pathname === "/xai/v1/images/generations")
+      return Response.json({ data: [{ b64_json: "aGk=" }], usage: billing })
+    if (url.pathname === "/openai/v1/responses" && body.stream) {
+      const response = {
+        id: "resp_1",
+        object: "response",
+        created_at: 1,
+        model: body.model,
+        status: "in_progress",
+        output: [],
+      }
+      const message = { type: "message", id: "msg_1", role: "assistant", status: "completed", content: [] }
+      return sse([
+        { type: "response.created", sequence_number: 0, response },
+        { type: "response.output_item.added", sequence_number: 1, output_index: 0, item: message },
+        {
+          type: "response.output_text.delta",
+          sequence_number: 2,
+          item_id: "msg_1",
+          output_index: 0,
+          content_index: 0,
+          delta: "Hi",
+          logprobs: [],
+        },
+        {
+          type: "response.output_item.done",
+          sequence_number: 3,
+          output_index: 0,
+          item: { ...message, content: [{ type: "output_text", text: "Hi", annotations: [] }] },
+        },
+        {
+          type: "response.completed",
+          sequence_number: 4,
+          response: { ...response, status: "completed", usage: responseUsage },
+        },
+      ])
+    }
     if (url.pathname === "/openai/v1/images/generations")
       return Response.json({
         created: 1,
@@ -52,13 +113,7 @@ const server = Bun.serve({
             content: [{ type: "output_text", text: "Hi", annotations: [] }],
           },
         ],
-        usage: {
-          input_tokens: 9,
-          output_tokens: 14,
-          input_tokens_details: { cached_tokens: 0 },
-          output_tokens_details: { reasoning_tokens: 0 },
-          ...billing,
-        },
+        usage: responseUsage,
       })
     if (url.pathname === "/anthropic/v1/messages") {
       return Response.json({
@@ -135,7 +190,57 @@ describe("responses", () => {
   })
 })
 
+describe("session", () => {
+  test("a call's sessionId goes out as x-opencode-session, not in the body", async () => {
+    await generateText({
+      model: opencode.chat("deepseek-v4.1-flash"),
+      prompt: "hi",
+      providerOptions: { opencode: { sessionId: "ses_call" } },
+    })
+    expect(requests.at(-1)?.headers.get("x-opencode-session")).toBe("ses_call")
+    expect(requests.at(-1)?.body).not.toHaveProperty("sessionId")
+  })
+
+  test("the provider's sessionId applies to calls that name none", async () => {
+    const provider = createOpenCode({ apiKey: "test", baseURL: server.url.href, sessionId: "ses_default" })
+    await generateText({ model: provider("claude-haiku-4-5"), prompt: "hi" })
+    expect(requests.at(-1)?.headers.get("x-opencode-session")).toBe("ses_default")
+    await generateText({ model: opencode("claude-haiku-4-5"), prompt: "hi" })
+    expect(requests.at(-1)?.headers.get("x-opencode-session")).toBeNull()
+  })
+})
+
 describe("usage", () => {
+  test("a Responses stream reports it from response.completed", async () => {
+    const result = streamText({ model: opencode.responses("gpt-5.6-sol"), prompt: "hi" })
+    expect(await result.text).toBe("Hi")
+    expect((await result.providerMetadata)?.opencode?.usage).toEqual(usage)
+  })
+
+  test("Gemini reports it from usageMetadata, generated and streamed", async () => {
+    const generated = await generateText({ model: opencode.google("gemini-3.5-flash"), prompt: "hi" })
+    expect(generated.providerMetadata?.opencode?.usage).toEqual(usage)
+    const streamed = streamText({ model: opencode.google("gemini-3.5-flash"), prompt: "hi" })
+    await streamed.consumeStream()
+    expect((await streamed.providerMetadata)?.opencode?.usage).toEqual(usage)
+  })
+
+  test("an embedding reports it", async () => {
+    const result = await embed({ model: opencode.embeddingModel("text-embedding-3-small"), value: "hi" })
+    expect(result.providerMetadata?.opencode?.usage).toEqual(usage)
+  })
+
+  test("Google and xAI image responses report it on their call", async () => {
+    for (const [id, path] of [
+      ["gemini-9-image", "/google/v1beta/models/gemini-9-image:generateContent"],
+      ["grok-imagine-9", "/xai/v1/images/generations"],
+    ]) {
+      const result = await generateImage({ model: opencode.imageModel(id), prompt: "a dot" })
+      expect(requests.at(-1)?.path).toBe(path)
+      expect(result.calls[0].providerMetadata?.opencode).toEqual({ images: [{}], usage })
+    }
+  })
+
   // generateImage keeps only `images` from a provider's top-level metadata, so the usage is on each call.
   test("an image response reports it on its call", async () => {
     const result = await generateImage({ model: opencode.imageModel("gpt-image-2.5-sunburst"), prompt: "a dot" })

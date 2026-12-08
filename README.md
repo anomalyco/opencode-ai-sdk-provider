@@ -41,15 +41,21 @@ opencode("opencode-go/glm-5.3") // OpenCode Go
 opencode("console-openrouter/anthropic/claude-sonnet-4-6") // a workspace connection, billed to its own key
 ```
 
-Go models need an active Go subscription and a session ID per conversation, sent as a header:
+Go models need an active Go subscription and a session ID per conversation. Pass it per call, or once for every call
+the provider makes:
 
 ```ts
 await generateText({
   model: opencode("opencode-go/glm-5.3"),
   prompt: "…",
-  headers: { "x-opencode-session": conversationID },
+  providerOptions: { opencode: { sessionId: conversationID } },
 })
+
+const opencode = createOpenCode({ sessionId: conversationID })
 ```
+
+It goes out as the `x-opencode-session` header. Send one for any conversation, not only on Go: OpenCode routes a
+session's requests together so its prompt cache stays warm.
 
 Each model is called through its native API, so reasoning, prompt caching and tools work as they do with the model's
 own provider: Claude through Anthropic Messages, GPT through OpenAI Responses, Gemini through `generateContent`, and
@@ -116,7 +122,8 @@ models' output limits and image models' APIs. Run it before each release so new 
 
 ## Releasing
 
-1. Bump `version` in `package.json` and run `bun run models`.
+1. Bump `version` in `package.json`. The `Refresh models` workflow keeps `src/models.ts` current every Monday; run
+   `bun run models` too if a model shipped since.
 2. Merge to `main`, then publish a GitHub release tagged `v<version>`.
 3. The `Publish` workflow checks the tag matches `package.json`, runs the checks and publishes to npm.
 
