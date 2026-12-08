@@ -8,6 +8,7 @@ import {
   type EmbeddingModelV4,
   type ImageModelV4,
   type LanguageModelV4,
+  type LanguageModelV4CallOptions,
   type LanguageModelV4StreamPart,
   type ProviderV4,
   type SharedV4ProviderMetadata,
@@ -106,7 +107,7 @@ export function createOpenCode(settings: OpenCodeProviderSettings = {}): OpenCod
 
   const clients = {
     messages: (modelId: string) => withOutputLimit(anthropic.messages(modelId)),
-    responses: (modelId: string) => openai.responses(modelId),
+    responses: (modelId: string) => withoutStore(openai.responses(modelId)),
     chat: (modelId: string) => compatible.chatModel(modelId),
     google: (modelId: string) => google.languageModel(modelId),
   } satisfies Record<OpenCodeProtocol, (modelId: string) => LanguageModelV4>
@@ -245,6 +246,26 @@ function withUsage(model: LanguageModelV4): LanguageModelV4 {
       )
       return { ...result, stream }
     },
+  }
+}
+
+// OpenCode keeps no Responses state for managed models: it sends `store: false` upstream and refuses item references.
+// `@ai-sdk/openai` defaults to `store: true`, which replays earlier turns as item references, so every turn after the
+// first would fail. With `store: false` it replays them whole, encrypted reasoning included.
+function withoutStore(model: LanguageModelV4): LanguageModelV4 {
+  const options = (call: LanguageModelV4CallOptions) => ({
+    ...call,
+    providerOptions: { ...call.providerOptions, openai: { store: false, ...call.providerOptions?.openai } },
+  })
+  return {
+    specificationVersion: "v4",
+    provider: model.provider,
+    modelId: model.modelId,
+    get supportedUrls() {
+      return model.supportedUrls
+    },
+    doGenerate: (call) => model.doGenerate(options(call)),
+    doStream: (call) => model.doStream(options(call)),
   }
 }
 

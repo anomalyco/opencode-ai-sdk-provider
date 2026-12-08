@@ -36,6 +36,30 @@ const server = Bun.serve({
         data: [{ b64_json: "aGk=" }],
         usage: { input_tokens: 9, output_tokens: 14, ...billing },
       })
+    if (url.pathname === "/openai/v1/responses")
+      return Response.json({
+        id: "resp_1",
+        object: "response",
+        created_at: 1,
+        model: body.model,
+        status: "completed",
+        output: [
+          {
+            type: "message",
+            id: "msg_1",
+            role: "assistant",
+            status: "completed",
+            content: [{ type: "output_text", text: "Hi", annotations: [] }],
+          },
+        ],
+        usage: {
+          input_tokens: 9,
+          output_tokens: 14,
+          input_tokens_details: { cached_tokens: 0 },
+          output_tokens_details: { reasoning_tokens: 0 },
+          ...billing,
+        },
+      })
     if (url.pathname === "/anthropic/v1/messages") {
       return Response.json({
         id: "msg_1",
@@ -93,6 +117,21 @@ describe("output limit", () => {
     expect(requests.at(-1)?.body.max_tokens).toBe(outputLimits[id])
     await generateText({ model: opencode.messages(id), prompt: "hi", maxOutputTokens: 100 })
     expect(requests.at(-1)?.body.max_tokens).toBe(100)
+  })
+})
+
+describe("responses", () => {
+  // OpenCode refuses item references, which @ai-sdk/openai sends for earlier turns unless store is off.
+  test("a later turn replays earlier output whole, not as item references", async () => {
+    const model = opencode.responses("gpt-5.6-sol")
+    const first = await generateText({ model, prompt: "hi" })
+    await generateText({
+      model,
+      messages: [{ role: "user", content: "hi" }, ...first.response.messages, { role: "user", content: "again" }],
+    })
+    const body = requests.at(-1)?.body
+    expect(body?.store).toBe(false)
+    expect(JSON.stringify(body?.input)).not.toContain("item_reference")
   })
 })
 
