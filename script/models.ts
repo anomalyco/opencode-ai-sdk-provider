@@ -3,8 +3,8 @@
 import { fileURLToPath } from "node:url"
 
 // Regenerates src/models.ts from OpenCode's public model lists: each chat model's ID and the protocol it's served in
-// natively, each Messages model's output limit, and each image model's ID and the images API it's served in. Run before
-// a release so new models skip the name guesses in src/index.ts.
+// natively, each Messages model's output limit, and each image model's ID and the images API it's served in. The publish
+// workflow runs it before each release, so new models skip the name guesses in src/index.ts.
 const protocols = {
   messages: "messages",
   responses: "responses",

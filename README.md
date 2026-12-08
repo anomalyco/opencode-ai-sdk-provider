@@ -118,14 +118,15 @@ bun run build
 ```
 
 `bun run models` regenerates `src/models.ts` from OpenCode's public model lists: each model's protocol, Messages
-models' output limits and image models' APIs. Run it before each release so new models skip the name guess.
+models' output limits and image models' APIs. Releases run it themselves; run it locally only to look at a change.
 
 ## Releasing
 
-1. Bump `version` in `package.json`. The `Refresh models` workflow keeps `src/models.ts` current every Monday; run
-   `bun run models` too if a model shipped since.
+1. Bump `version` in `package.json`.
 2. Merge to `main`, then publish a GitHub release tagged `v<version>`.
-3. The `Publish` workflow checks the tag matches `package.json`, runs the checks and publishes to npm.
+3. The `Publish` workflow checks the tag matches `package.json`, regenerates `src/models.ts` with `bun run models`, runs
+   the checks and publishes to npm. The committed `src/models.ts` is only for development and tests, so it doesn't need
+   to be current.
 
 ## License
 
