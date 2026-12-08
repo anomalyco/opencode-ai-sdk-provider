@@ -4,6 +4,7 @@ import { createOpenAI } from "@ai-sdk/openai"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { createXai } from "@ai-sdk/xai"
 import {
+  NoSuchModelError,
   type EmbeddingModelV4,
   type Experimental_DecisionModelV4,
   type ImageModelV4,
@@ -11,7 +12,9 @@ import {
   type LanguageModelV4CallOptions,
   type LanguageModelV4StreamPart,
   type ProviderV4,
+  type SharedV4Headers,
   type SharedV4ProviderMetadata,
+  type SharedV4ProviderOptions,
 } from "@ai-sdk/provider"
 import { loadApiKey, withoutTrailingSlash, type FetchFunction } from "@ai-sdk/provider-utils"
 import { z } from "zod"
@@ -25,6 +28,14 @@ export type OpenCodeImageModelId = keyof typeof imageModels | (string & {})
 
 /** A decision model OpenCode serves. */
 export type OpenCodeDecisionModelId = keyof typeof decisionModels | (string & {})
+
+type GoId<Id> = Id extends `opencode-go/${infer Model}` ? Model : never
+
+/** A model OpenCode Go serves. */
+export type OpenCodeGoModelId = GoId<keyof typeof models> | (string & {})
+
+/** A decision model OpenCode Go serves. */
+export type OpenCodeGoDecisionModelId = GoId<keyof typeof decisionModels> | (string & {})
 
 /** The API a language model is called through. */
 export type OpenCodeProtocol = "messages" | "responses" | "chat" | "google"
@@ -45,6 +56,11 @@ export interface OpenCodeProviderSettings {
 
 export interface OpenCodeProvider extends ProviderV4 {
   (modelId: OpenCodeModelId): LanguageModelV4
+  /**
+   * OpenCode Go's models, on Go's own paths, with the subscription's allowance. Every Go request needs a session
+   * (`sessionId`), and a workspace without Go gets a clear error instead of a missing model.
+   */
+  go: OpenCodeGoProvider
   /** Calls the model through its native API: from the built-in model list, else guessed from its name. */
   languageModel(modelId: OpenCodeModelId): LanguageModelV4
   /** Anthropic Messages, through `@ai-sdk/anthropic`. */
@@ -64,6 +80,23 @@ export interface OpenCodeProvider extends ProviderV4 {
   decisionModel(modelId: OpenCodeDecisionModelId): Experimental_DecisionModelV4
   /** The same as `decisionModel`, under the name `experimental_evaluate` and default-provider lookups use. */
   evaluationModel(modelId: OpenCodeDecisionModelId): Experimental_DecisionModelV4
+}
+
+/** OpenCode Go's models: language, embedding and decision models. Go serves no image models. */
+export interface OpenCodeGoProvider extends ProviderV4 {
+  (modelId: OpenCodeGoModelId): LanguageModelV4
+  languageModel(modelId: OpenCodeGoModelId): LanguageModelV4
+  messages(modelId: OpenCodeGoModelId): LanguageModelV4
+  responses(modelId: OpenCodeGoModelId): LanguageModelV4
+  chat(modelId: OpenCodeGoModelId): LanguageModelV4
+  google(modelId: OpenCodeGoModelId): LanguageModelV4
+  embeddingModel(modelId: string): EmbeddingModelV4
+  /** @deprecated Use `embeddingModel`. */
+  textEmbeddingModel(modelId: string): EmbeddingModelV4
+  decisionModel(modelId: OpenCodeGoDecisionModelId): Experimental_DecisionModelV4
+  evaluationModel(modelId: OpenCodeGoDecisionModelId): Experimental_DecisionModelV4
+  /** Throws: Go serves no image models. */
+  imageModel(modelId: string): ImageModelV4
 }
 
 /**
@@ -106,16 +139,7 @@ export function createOpenCode(settings: OpenCodeProviderSettings = {}): OpenCod
   const apiKey = () =>
     loadApiKey({ apiKey: settings.apiKey, environmentVariableName: "OPENCODE_API_KEY", description: "OpenCode" })
   const shared = { headers: settings.headers, fetch: settings.fetch }
-  const anthropic = createAnthropic({ ...shared, baseURL: `${baseURL}/anthropic/v1`, authToken: apiKey })
-  const openai = createOpenAI({ ...shared, baseURL: `${baseURL}/openai/v1`, apiKey })
-  const compatible = createOpenAICompatible({
-    ...shared,
-    name: "opencode",
-    baseURL: `${baseURL}/openai/v1`,
-    apiKey,
-    includeUsage: true,
-  })
-  const google = createGoogle({ ...shared, baseURL: `${baseURL}/google/v1beta`, apiKey })
+  const fetch = settings.fetch ?? globalThis.fetch
   // Image results keep no response body, so each call gets a client whose fetch reads the cost from the response.
   const images = {
     openai: (modelId: string, fetch: FetchFunction) =>
@@ -125,21 +149,60 @@ export function createOpenCode(settings: OpenCodeProviderSettings = {}): OpenCod
     xai: (modelId: string, fetch: FetchFunction) =>
       createXai({ ...shared, fetch, baseURL: `${baseURL}/xai/v1`, apiKey }).image(modelId),
   } satisfies Record<OpenCodeImageAPI, (modelId: string, fetch: FetchFunction) => ImageModelV4>
+  const zen = providerModels({ root: baseURL, prefix: "", apiKey, shared, sessionId: settings.sessionId })
+  const go = providerModels({
+    root: `${baseURL}/go`,
+    prefix: "opencode-go/",
+    apiKey,
+    shared,
+    sessionId: settings.sessionId,
+  })
+  return Object.assign((modelId: string) => zen.languageModel(modelId), {
+    ...zen,
+    go: Object.assign((modelId: string) => go.languageModel(modelId), {
+      ...go,
+      imageModel: (modelId: string): ImageModelV4 => {
+        throw new NoSuchModelError({ modelId, modelType: "imageModel", message: "OpenCode Go serves no image models." })
+      },
+    }),
+    imageModel: (modelId: string) => withImageUsage((fetch) => images[imageAPI(modelId)](modelId, fetch), fetch),
+  })
+}
 
+// The language, embedding and decision models under one root: OpenCode's paths, or Go's under `/go`. `prefix` is how
+// the built-in model list names that root's models.
+function providerModels(input: {
+  root: string
+  prefix: string
+  apiKey: () => string
+  shared: { headers?: Record<string, string>; fetch?: FetchFunction }
+  sessionId: string | undefined
+}) {
+  const anthropic = createAnthropic({ ...input.shared, baseURL: `${input.root}/anthropic/v1`, authToken: input.apiKey })
+  const openai = createOpenAI({ ...input.shared, baseURL: `${input.root}/openai/v1`, apiKey: input.apiKey })
+  const compatible = createOpenAICompatible({
+    ...input.shared,
+    name: "opencode",
+    baseURL: `${input.root}/openai/v1`,
+    apiKey: input.apiKey,
+    includeUsage: true,
+  })
+  const google = createGoogle({ ...input.shared, baseURL: `${input.root}/google/v1beta`, apiKey: input.apiKey })
+  // Go's models are listed as `opencode-go/<model>` but sent on Go's paths without the prefix.
+  const id = (modelId: string) =>
+    input.prefix !== "" && modelId.startsWith(input.prefix) ? modelId.slice(input.prefix.length) : modelId
   const clients = {
-    messages: (modelId: string) => withOutputLimit(anthropic.messages(modelId)),
-    responses: (modelId: string) => withoutStore(openai.responses(modelId)),
-    chat: (modelId: string) => compatible.chatModel(modelId),
-    google: (modelId: string) => google.languageModel(modelId),
+    messages: (modelId: string) => withOutputLimit(anthropic.messages(id(modelId)), input.prefix + id(modelId)),
+    responses: (modelId: string) => withoutStore(openai.responses(id(modelId))),
+    chat: (modelId: string) => compatible.chatModel(id(modelId)),
+    google: (modelId: string) => google.languageModel(id(modelId)),
   } satisfies Record<OpenCodeProtocol, (modelId: string) => LanguageModelV4>
-  const wrap = (model: LanguageModelV4) => withUsage(model, settings.sessionId)
-  const languageModel = (modelId: string) => wrap(clients[protocol(modelId)](modelId))
-  const embeddingModel = (modelId: string) => withEmbeddingUsage(openai.embedding(modelId))
-  const decisionModel = (modelId: string) => withDecisionUsage(openai.decisionModel(modelId))
-
-  return Object.assign((modelId: string) => languageModel(modelId), {
+  const wrap = (model: LanguageModelV4) => withUsage(model, input.sessionId)
+  const embeddingModel = (modelId: string) => withEmbeddingUsage(openai.embedding(id(modelId)), input.sessionId)
+  const decisionModel = (modelId: string) => withDecisionUsage(openai.decisionModel(id(modelId)), input.sessionId)
+  return {
     specificationVersion: "v4" as const,
-    languageModel,
+    languageModel: (modelId: string) => wrap(clients[protocol(input.prefix + id(modelId))](modelId)),
     messages: (modelId: string) => wrap(clients.messages(modelId)),
     responses: (modelId: string) => wrap(clients.responses(modelId)),
     chat: (modelId: string) => wrap(clients.chat(modelId)),
@@ -148,9 +211,7 @@ export function createOpenCode(settings: OpenCodeProviderSettings = {}): OpenCod
     textEmbeddingModel: embeddingModel,
     decisionModel,
     evaluationModel: decisionModel,
-    imageModel: (modelId: string) =>
-      withImageUsage((fetch) => images[imageAPI(modelId)](modelId, fetch), settings.fetch ?? globalThis.fetch),
-  })
+  }
 }
 
 export const opencode = createOpenCode()
@@ -231,23 +292,41 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
 }
 
-function addUsage(metadata: SharedV4ProviderMetadata | undefined, usage: OpenCodeUsage | undefined) {
-  if (usage === undefined) return metadata
-  return { ...metadata, opencode: { ...metadata?.opencode, usage: { ...usage, tokens: { ...usage.tokens } } } }
+// `requestId` is the response's `x-opencode-log-id`: what OpenCode's request logs and support know the request by.
+function addOpenCode(
+  metadata: SharedV4ProviderMetadata | undefined,
+  usage: OpenCodeUsage | undefined,
+  headers: SharedV4Headers | undefined,
+) {
+  const requestId = headers?.["x-opencode-log-id"]
+  if (usage === undefined && requestId === undefined) return metadata
+  return {
+    ...metadata,
+    opencode: {
+      ...metadata?.opencode,
+      ...(requestId === undefined ? {} : { requestId }),
+      ...(usage === undefined ? {} : { usage: { ...usage, tokens: { ...usage.tokens } } }),
+    },
+  }
 }
 
-function withUsage(model: LanguageModelV4, defaultSessionId: string | undefined): LanguageModelV4 {
-  const withSession = (call: LanguageModelV4CallOptions) => {
-    const opencode = isRecord(call.providerOptions?.opencode) ? call.providerOptions.opencode : {}
-    const sessionId = typeof opencode.sessionId === "string" ? opencode.sessionId : defaultSessionId
-    if (sessionId === undefined) return call
-    const { sessionId: _, ...rest } = opencode
-    return {
-      ...call,
-      headers: { "x-opencode-session": sessionId, ...call.headers },
-      providerOptions: { ...call.providerOptions, opencode: rest },
-    }
+// `sessionId` from `providerOptions.opencode`, else the provider's, goes out as `x-opencode-session`. It leaves
+// `providerOptions.opencode`, whose other keys `@ai-sdk/openai-compatible` copies into Chat request bodies.
+function withSession<
+  Call extends { headers?: Record<string, string | undefined>; providerOptions?: SharedV4ProviderOptions },
+>(call: Call, defaultSessionId: string | undefined): Call {
+  const opencode = isRecord(call.providerOptions?.opencode) ? call.providerOptions.opencode : {}
+  const sessionId = typeof opencode.sessionId === "string" ? opencode.sessionId : defaultSessionId
+  if (sessionId === undefined) return call
+  const { sessionId: _, ...rest } = opencode
+  return {
+    ...call,
+    headers: { "x-opencode-session": sessionId, ...call.headers },
+    providerOptions: { ...call.providerOptions, opencode: rest },
   }
+}
+
+function withUsage(model: LanguageModelV4, sessionId: string | undefined): LanguageModelV4 {
   return {
     specificationVersion: "v4",
     provider: model.provider,
@@ -256,12 +335,19 @@ function withUsage(model: LanguageModelV4, defaultSessionId: string | undefined)
       return model.supportedUrls
     },
     doGenerate: async (options) => {
-      const result = await model.doGenerate(withSession(options))
-      return { ...result, providerMetadata: addUsage(result.providerMetadata, readUsage(result.response?.body)) }
+      const result = await model.doGenerate(withSession(options, sessionId))
+      return {
+        ...result,
+        providerMetadata: addOpenCode(
+          result.providerMetadata,
+          readUsage(result.response?.body),
+          result.response?.headers,
+        ),
+      }
     },
     doStream: async (options) => {
       // Raw chunks are the only place the cost survives every protocol's parser; they're dropped again unless asked for.
-      const result = await model.doStream({ ...withSession(options), includeRawChunks: true })
+      const result = await model.doStream({ ...withSession(options, sessionId), includeRawChunks: true })
       const state: { usage?: OpenCodeUsage } = {}
       const stream = result.stream.pipeThrough(
         new TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart>({
@@ -272,7 +358,10 @@ function withUsage(model: LanguageModelV4, defaultSessionId: string | undefined)
               return
             }
             if (part.type === "finish") {
-              controller.enqueue({ ...part, providerMetadata: addUsage(part.providerMetadata, state.usage) })
+              controller.enqueue({
+                ...part,
+                providerMetadata: addOpenCode(part.providerMetadata, state.usage, result.response?.headers),
+              })
               return
             }
             controller.enqueue(part)
@@ -307,9 +396,9 @@ function withoutStore(model: LanguageModelV4): LanguageModelV4 {
 // Messages requires `max_tokens`, and `@ai-sdk/anthropic` fills it in only for the Claude models it knows: any other
 // model, such as Qwen and MiniMax, gets 4096 and stops there. Those get their listed limit. Claude models are left to the
 // SDK, which adds the thinking budget to the limit and caps the sum at the model's maximum.
-function withOutputLimit(model: LanguageModelV4): LanguageModelV4 {
+function withOutputLimit(model: LanguageModelV4, listedId: string): LanguageModelV4 {
   const name = model.modelId.slice(model.modelId.lastIndexOf("/") + 1).toLowerCase()
-  const limit = name.startsWith("claude") ? undefined : outputLimits[model.modelId]
+  const limit = name.startsWith("claude") ? undefined : outputLimits[listedId]
   if (limit === undefined) return model
   return {
     specificationVersion: "v4",
@@ -339,9 +428,10 @@ function withImageUsage(create: (fetch: FetchFunction) => ImageModelV4, fetch: F
       return model.supportsMaskInputs
     },
     doGenerate: async (options) => {
-      const state: { usage?: OpenCodeUsage } = {}
+      const state: { usage?: OpenCodeUsage; headers?: SharedV4Headers } = {}
       const capture = async (...args: Parameters<FetchFunction>) => {
         const response = await fetch(...args)
+        state.headers = Object.fromEntries(response.headers)
         state.usage =
           readUsage(
             await response
@@ -352,22 +442,20 @@ function withImageUsage(create: (fetch: FetchFunction) => ImageModelV4, fetch: F
         return response
       }
       const result = await create(Object.assign(capture, { preconnect: fetch.preconnect })).doGenerate(options)
-      if (state.usage === undefined) return result
+      const opencode = addOpenCode(undefined, state.usage, state.headers)?.opencode
+      if (opencode === undefined) return result
       return {
         ...result,
         providerMetadata: {
           ...result.providerMetadata,
-          opencode: {
-            images: result.images.map(() => ({})),
-            usage: { ...state.usage, tokens: { ...state.usage.tokens } },
-          },
+          opencode: { images: result.images.map(() => ({})), ...opencode },
         },
       }
     },
   }
 }
 
-function withEmbeddingUsage(model: EmbeddingModelV4): EmbeddingModelV4 {
+function withEmbeddingUsage(model: EmbeddingModelV4, sessionId: string | undefined): EmbeddingModelV4 {
   return {
     specificationVersion: "v4",
     provider: model.provider,
@@ -379,21 +467,38 @@ function withEmbeddingUsage(model: EmbeddingModelV4): EmbeddingModelV4 {
       return model.supportsParallelCalls
     },
     doEmbed: async (options) => {
-      const result = await model.doEmbed(options)
-      return { ...result, providerMetadata: addUsage(result.providerMetadata, readUsage(result.response?.body)) }
+      const result = await model.doEmbed(withSession(options, sessionId))
+      return {
+        ...result,
+        providerMetadata: addOpenCode(
+          result.providerMetadata,
+          readUsage(result.response?.body),
+          result.response?.headers,
+        ),
+      }
     },
   }
 }
 
-function withDecisionUsage(model: Experimental_DecisionModelV4): Experimental_DecisionModelV4 {
+function withDecisionUsage(
+  model: Experimental_DecisionModelV4,
+  sessionId: string | undefined,
+): Experimental_DecisionModelV4 {
   return {
     specificationVersion: "v4",
     provider: model.provider,
     modelId: model.modelId,
     supportedQuestionTypes: model.supportedQuestionTypes,
     doDecide: async (options) => {
-      const result = await model.doDecide(options)
-      return { ...result, providerMetadata: addUsage(result.providerMetadata, readUsage(result.response?.body)) }
+      const result = await model.doDecide(withSession(options, sessionId))
+      return {
+        ...result,
+        providerMetadata: addOpenCode(
+          result.providerMetadata,
+          readUsage(result.response?.body),
+          result.response?.headers,
+        ),
+      }
     },
   }
 }
