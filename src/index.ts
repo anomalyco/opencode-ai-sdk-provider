@@ -61,6 +61,12 @@ export interface OpenCodeProvider extends ProviderV4 {
    * (`sessionId`), and a workspace without Go gets a clear error instead of a missing model.
    */
   go: OpenCodeGoProvider
+  /**
+   * One of the workspace's provider connections, by its connection ID (`conn_…`, on the connection's page in the
+   * Console), billed to the connection's own key. Requests go to the connection's URL, which translates any format to
+   * the one its models take.
+   */
+  connection(connectionId: string): OpenCodeConnectionProvider
   /** Calls the model through its native API: from the built-in model list, else guessed from its name. */
   languageModel(modelId: OpenCodeModelId): LanguageModelV4
   /** Anthropic Messages, through `@ai-sdk/anthropic`. */
@@ -97,6 +103,24 @@ export interface OpenCodeGoProvider extends ProviderV4 {
   evaluationModel(modelId: OpenCodeGoDecisionModelId): Experimental_DecisionModelV4
   /** Throws: Go serves no image models. */
   imageModel(modelId: string): ImageModelV4
+}
+
+/** A workspace connection's models: language, embedding and image models. Connections serve no decision models. */
+export interface OpenCodeConnectionProvider extends ProviderV4 {
+  (modelId: string): LanguageModelV4
+  languageModel(modelId: string): LanguageModelV4
+  messages(modelId: string): LanguageModelV4
+  responses(modelId: string): LanguageModelV4
+  chat(modelId: string): LanguageModelV4
+  google(modelId: string): LanguageModelV4
+  embeddingModel(modelId: string): EmbeddingModelV4
+  /** @deprecated Use `embeddingModel`. */
+  textEmbeddingModel(modelId: string): EmbeddingModelV4
+  imageModel(modelId: string): ImageModelV4
+  /** Throws: connections serve no decision models. */
+  decisionModel(modelId: string): Experimental_DecisionModelV4
+  /** Throws: connections serve no decision models. */
+  evaluationModel(modelId: string): Experimental_DecisionModelV4
 }
 
 /**
@@ -138,25 +162,17 @@ export function createOpenCode(settings: OpenCodeProviderSettings = {}): OpenCod
   const baseURL = withoutTrailingSlash(settings.baseURL) ?? "https://opencode.ai/inference"
   const apiKey = () =>
     loadApiKey({ apiKey: settings.apiKey, environmentVariableName: "OPENCODE_API_KEY", description: "OpenCode" })
-  const shared = { headers: settings.headers, fetch: settings.fetch }
-  const fetch = settings.fetch ?? globalThis.fetch
-  // Image results keep no response body, so each call gets a client whose fetch reads the cost from the response.
-  const images = {
-    openai: (modelId: string, fetch: FetchFunction) =>
-      createOpenAI({ ...shared, fetch, baseURL: `${baseURL}/openai/v1`, apiKey }).image(modelId),
-    google: (modelId: string, fetch: FetchFunction) =>
-      createGoogle({ ...shared, fetch, baseURL: `${baseURL}/google/v1beta`, apiKey }).image(modelId),
-    xai: (modelId: string, fetch: FetchFunction) =>
-      createXai({ ...shared, fetch, baseURL: `${baseURL}/xai/v1`, apiKey }).image(modelId),
-  } satisfies Record<OpenCodeImageAPI, (modelId: string, fetch: FetchFunction) => ImageModelV4>
-  const zen = providerModels({ root: baseURL, prefix: "", apiKey, shared, sessionId: settings.sessionId })
-  const go = providerModels({
-    root: `${baseURL}/go`,
-    prefix: "opencode-go/",
-    apiKey,
-    shared,
-    sessionId: settings.sessionId,
+  const common = { apiKey, shared: { headers: settings.headers, fetch: settings.fetch }, sessionId: settings.sessionId }
+  // OpenCode's and Go's paths name each API. A connection's URL stands for the connection's own base URL, version
+  // included, so each API's paths go right after it.
+  const apis = (root: string) => ({
+    anthropic: `${root}/anthropic/v1`,
+    openai: `${root}/openai/v1`,
+    google: `${root}/google/v1beta`,
+    xai: `${root}/xai/v1`,
   })
+  const zen = providerModels({ ...common, paths: apis(baseURL), prefix: "" })
+  const go = providerModels({ ...common, paths: apis(`${baseURL}/go`), prefix: "opencode-go/" })
   return Object.assign((modelId: string) => zen.languageModel(modelId), {
     ...zen,
     go: Object.assign((modelId: string) => go.languageModel(modelId), {
@@ -165,29 +181,58 @@ export function createOpenCode(settings: OpenCodeProviderSettings = {}): OpenCod
         throw new NoSuchModelError({ modelId, modelType: "imageModel", message: "OpenCode Go serves no image models." })
       },
     }),
-    imageModel: (modelId: string) => withImageUsage((fetch) => images[imageAPI(modelId)](modelId, fetch), fetch),
+    connection: (connectionId: string) => {
+      const root = `${baseURL}/custom/${encodeURIComponent(connectionId)}`
+      const connection = providerModels({
+        ...common,
+        paths: { anthropic: root, openai: root, google: root, xai: root },
+        prefix: "",
+      })
+      const noDecisions = (modelId: string): Experimental_DecisionModelV4 => {
+        throw new NoSuchModelError({
+          modelId,
+          modelType: "decisionModel",
+          message: "Provider connections serve no decision models.",
+        })
+      }
+      return Object.assign((modelId: string) => connection.languageModel(modelId), {
+        ...connection,
+        decisionModel: noDecisions,
+        evaluationModel: noDecisions,
+      })
+    },
   })
 }
 
-// The language, embedding and decision models under one root: OpenCode's paths, or Go's under `/go`. `prefix` is how
-// the built-in model list names that root's models.
+// The models under one root: OpenCode's paths, Go's under `/go`, or a connection's URL. `prefix` is how the built-in
+// model list names that root's models.
 function providerModels(input: {
-  root: string
+  paths: { anthropic: string; openai: string; google: string; xai: string }
   prefix: string
   apiKey: () => string
   shared: { headers?: Record<string, string>; fetch?: FetchFunction }
   sessionId: string | undefined
 }) {
-  const anthropic = createAnthropic({ ...input.shared, baseURL: `${input.root}/anthropic/v1`, authToken: input.apiKey })
-  const openai = createOpenAI({ ...input.shared, baseURL: `${input.root}/openai/v1`, apiKey: input.apiKey })
+  const anthropic = createAnthropic({ ...input.shared, baseURL: input.paths.anthropic, authToken: input.apiKey })
+  const openai = createOpenAI({ ...input.shared, baseURL: input.paths.openai, apiKey: input.apiKey })
   const compatible = createOpenAICompatible({
     ...input.shared,
     name: "opencode",
-    baseURL: `${input.root}/openai/v1`,
+    baseURL: input.paths.openai,
     apiKey: input.apiKey,
     includeUsage: true,
   })
-  const google = createGoogle({ ...input.shared, baseURL: `${input.root}/google/v1beta`, apiKey: input.apiKey })
+  const google = createGoogle({ ...input.shared, baseURL: input.paths.google, apiKey: input.apiKey })
+  const fetch = input.shared.fetch ?? globalThis.fetch
+  // Image results keep no response body, so each call gets a client whose fetch reads the cost from the response.
+  const images = {
+    openai: (modelId: string, fetch: FetchFunction) =>
+      createOpenAI({ ...input.shared, fetch, baseURL: input.paths.openai, apiKey: input.apiKey }).image(modelId),
+    google: (modelId: string, fetch: FetchFunction) =>
+      createGoogle({ ...input.shared, fetch, baseURL: input.paths.google, apiKey: input.apiKey }).image(modelId),
+    xai: (modelId: string, fetch: FetchFunction) =>
+      createXai({ ...input.shared, fetch, baseURL: input.paths.xai, apiKey: input.apiKey }).image(modelId),
+  } satisfies Record<OpenCodeImageAPI, (modelId: string, fetch: FetchFunction) => ImageModelV4>
   // Go's models are listed as `opencode-go/<model>` but sent on Go's paths without the prefix.
   const id = (modelId: string) =>
     input.prefix !== "" && modelId.startsWith(input.prefix) ? modelId.slice(input.prefix.length) : modelId
@@ -211,6 +256,8 @@ function providerModels(input: {
     textEmbeddingModel: embeddingModel,
     decisionModel,
     evaluationModel: decisionModel,
+    imageModel: (modelId: string) =>
+      withImageUsage((fetch) => images[imageAPI(id(modelId))](id(modelId), fetch), fetch),
   }
 }
 
