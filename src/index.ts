@@ -1,5 +1,4 @@
 import { createAnthropic } from "@ai-sdk/anthropic"
-import { getModelCapabilities } from "@ai-sdk/anthropic/internal"
 import { createGoogle } from "@ai-sdk/google"
 import { createOpenAI } from "@ai-sdk/openai"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
@@ -32,6 +31,8 @@ export type OpenCodeImageAPI = "openai" | "google" | "xai"
 export interface OpenCodeProviderSettings {
   /** Defaults to the `OPENCODE_API_KEY` environment variable, read when a request is sent. */
   apiKey?: string
+  /** The session every request belongs to unless a call names its own (`providerOptions.opencode.sessionId`). */
+  sessionId?: string
   /** Defaults to `https://opencode.ai/inference`. */
   baseURL?: string
   headers?: Record<string, string>
@@ -57,14 +58,26 @@ export interface OpenCodeProvider extends ProviderV4 {
   imageModel(modelId: OpenCodeImageModelId): ImageModelV4
 }
 
+/**
+ * OpenCode's own call options, at `providerOptions.opencode`. On Chat models the rest of `providerOptions.opencode` goes
+ * into the request body, as `@ai-sdk/openai-compatible` sends it.
+ */
+export interface OpenCodeCallOptions {
+  /**
+   * The conversation this request belongs to, sent as `x-opencode-session`. OpenCode Go requires one, and OpenCode
+   * routes a session's requests together so its prompt cache stays warm, Claude's on translated requests included.
+   */
+  sessionId?: string
+}
+
 /** What OpenCode charged for a request, at `providerMetadata.opencode.usage`. */
 export interface OpenCodeUsage {
   /** USD charged to the balance or the next invoice; 0 when free or on Go allowance. Absent for an unpriced model. */
   cost?: number
   /** USD at the model's list price. */
   listCost: number
-  /** Who paid: `free`, `balance`, `go`, `go-plus` or `byok`. */
-  billingSource: string
+  /** Who paid. */
+  billingSource: "free" | "balance" | "go" | "go-plus" | "byok" | (string & {})
   /** `cost` is an estimate of what the provider charges a workspace connection (BYOK), not money OpenCode charged. */
   estimated?: boolean
   /** Go allowance used, in USD. */
@@ -111,16 +124,17 @@ export function createOpenCode(settings: OpenCodeProviderSettings = {}): OpenCod
     chat: (modelId: string) => compatible.chatModel(modelId),
     google: (modelId: string) => google.languageModel(modelId),
   } satisfies Record<OpenCodeProtocol, (modelId: string) => LanguageModelV4>
-  const languageModel = (modelId: string) => withUsage(clients[protocol(modelId)](modelId))
+  const wrap = (model: LanguageModelV4) => withUsage(model, settings.sessionId)
+  const languageModel = (modelId: string) => wrap(clients[protocol(modelId)](modelId))
   const embeddingModel = (modelId: string) => withEmbeddingUsage(openai.embedding(modelId))
 
   return Object.assign((modelId: string) => languageModel(modelId), {
     specificationVersion: "v4" as const,
     languageModel,
-    messages: (modelId: string) => withUsage(clients.messages(modelId)),
-    responses: (modelId: string) => withUsage(clients.responses(modelId)),
-    chat: (modelId: string) => withUsage(clients.chat(modelId)),
-    google: (modelId: string) => withUsage(clients.google(modelId)),
+    messages: (modelId: string) => wrap(clients.messages(modelId)),
+    responses: (modelId: string) => wrap(clients.responses(modelId)),
+    chat: (modelId: string) => wrap(clients.chat(modelId)),
+    google: (modelId: string) => wrap(clients.google(modelId)),
     embeddingModel,
     textEmbeddingModel: embeddingModel,
     imageModel: (modelId: string) =>
@@ -177,16 +191,11 @@ const Billing = z.object({
   }),
 })
 
-const Frame = z.object({
-  usage: z.unknown().optional(),
-  usageMetadata: z.unknown().optional(),
-  response: z.object({ usage: z.unknown().optional() }).optional(),
-})
-
+// Streams pass every chunk through here, so a chunk is only parsed when one of those places holds OpenCode's billing.
 function readUsage(body: unknown): OpenCodeUsage | undefined {
-  const frame = Frame.safeParse(body)
-  if (!frame.success) return undefined
-  const billing = [frame.data.usage, frame.data.usageMetadata, frame.data.response?.usage]
+  if (!isRecord(body)) return undefined
+  const billing = [body.usage, body.usageMetadata, isRecord(body.response) ? body.response.usage : undefined]
+    .filter((value) => isRecord(value) && "opencode" in value)
     .map((value) => Billing.safeParse(value))
     .find((result) => result.success)?.data
   if (billing === undefined) return undefined
@@ -207,12 +216,27 @@ function readUsage(body: unknown): OpenCodeUsage | undefined {
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
+}
+
 function addUsage(metadata: SharedV4ProviderMetadata | undefined, usage: OpenCodeUsage | undefined) {
   if (usage === undefined) return metadata
   return { ...metadata, opencode: { ...metadata?.opencode, usage: { ...usage, tokens: { ...usage.tokens } } } }
 }
 
-function withUsage(model: LanguageModelV4): LanguageModelV4 {
+function withUsage(model: LanguageModelV4, defaultSessionId: string | undefined): LanguageModelV4 {
+  const withSession = (call: LanguageModelV4CallOptions) => {
+    const opencode = isRecord(call.providerOptions?.opencode) ? call.providerOptions.opencode : {}
+    const sessionId = typeof opencode.sessionId === "string" ? opencode.sessionId : defaultSessionId
+    if (sessionId === undefined) return call
+    const { sessionId: _, ...rest } = opencode
+    return {
+      ...call,
+      headers: { "x-opencode-session": sessionId, ...call.headers },
+      providerOptions: { ...call.providerOptions, opencode: rest },
+    }
+  }
   return {
     specificationVersion: "v4",
     provider: model.provider,
@@ -221,12 +245,12 @@ function withUsage(model: LanguageModelV4): LanguageModelV4 {
       return model.supportedUrls
     },
     doGenerate: async (options) => {
-      const result = await model.doGenerate(options)
+      const result = await model.doGenerate(withSession(options))
       return { ...result, providerMetadata: addUsage(result.providerMetadata, readUsage(result.response?.body)) }
     },
     doStream: async (options) => {
       // Raw chunks are the only place the cost survives every protocol's parser; they're dropped again unless asked for.
-      const result = await model.doStream({ ...options, includeRawChunks: true })
+      const result = await model.doStream({ ...withSession(options), includeRawChunks: true })
       const state: { usage?: OpenCodeUsage } = {}
       const stream = result.stream.pipeThrough(
         new TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart>({
@@ -270,9 +294,11 @@ function withoutStore(model: LanguageModelV4): LanguageModelV4 {
 }
 
 // Messages requires `max_tokens`, and `@ai-sdk/anthropic` fills it in only for the Claude models it knows: any other
-// model (Qwen and MiniMax, or a Claude model newer than it) gets 4096 and stops there. Those get their listed limit.
+// model, such as Qwen and MiniMax, gets 4096 and stops there. Those get their listed limit. Claude models are left to the
+// SDK, which adds the thinking budget to the limit and caps the sum at the model's maximum.
 function withOutputLimit(model: LanguageModelV4): LanguageModelV4 {
-  const limit = getModelCapabilities(model.modelId).isKnownModel ? undefined : outputLimits[model.modelId]
+  const name = model.modelId.slice(model.modelId.lastIndexOf("/") + 1).toLowerCase()
+  const limit = name.startsWith("claude") ? undefined : outputLimits[model.modelId]
   if (limit === undefined) return model
   return {
     specificationVersion: "v4",
