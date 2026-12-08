@@ -1,6 +1,6 @@
 # @opencode/ai-sdk-provider
 
-The [OpenCode](https://opencode.ai) inference provider for [Vercel's AI SDK](https://ai-sdk.dev). One key reaches
+The [OpenCode](https://opencode.ai) inference provider for [AI SDK](https://ai-sdk.dev). One key reaches
 every model OpenCode serves, OpenCode Go, and your workspace's own provider connections, and every response says what
 it cost.
 
@@ -65,9 +65,6 @@ await generateText({
 const opencode = createOpenCode({ sessionId: conversationID })
 await embed({ model: opencode.go.embeddingModel("text-embedding-3-small"), value: "…" })
 ```
-
-`opencode("opencode-go/glm-5.3")` reaches Go too, but a workspace without Go gets "Model is unavailable" there, where
-`opencode.go` answers that Go is required.
 
 It goes out as the `x-opencode-session` header. Send one for any conversation, not only on Go: OpenCode routes a
 session's requests together so its prompt cache stays warm.
@@ -140,26 +137,6 @@ The usage fields:
 - `allowance`: Go allowance used, in USD.
 - `tokens`: the tokens billed: `input` (excluding cache reads and writes), `output` (including `reasoning`),
   `reasoning`, `cacheRead`, `cacheWrite5m` and `cacheWrite1h`.
-
-## Development
-
-```sh
-bun install
-bun run typecheck
-bun test
-bun run build
-```
-
-`bun run models` regenerates `src/models.ts` from OpenCode's public model lists: each model's protocol, Messages
-models' output limits and image models' APIs. Releases run it themselves; run it locally only to look at a change.
-
-## Releasing
-
-1. Bump `version` in `package.json`.
-2. Merge to `main`, then publish a GitHub release tagged `v<version>`.
-3. The `Publish` workflow checks the tag matches `package.json`, regenerates `src/models.ts` with `bun run models`, runs
-   the checks and publishes to npm. The committed `src/models.ts` is only for development and tests, so it doesn't need
-   to be current.
 
 ## License
 
