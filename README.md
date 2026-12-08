@@ -93,10 +93,24 @@ const { image, calls } = await generateImage({
 })
 ```
 
+Decision models answer questions about a state with `experimental_decide`, through OpenAI's Decisions API, which
+OpenCode translates for every decision model:
+
+```ts
+import { experimental_decide as decide } from "ai"
+
+const { answers } = await decide({
+  model: opencode.decisionModel("jev-1.14"),
+  state: { ticket: "My checkout page is blank after I click Pay." },
+  questions: { is_bug: { type: "boolean", instructions: "Is the customer reporting a software defect?" } },
+})
+answers.is_bug.probability // 0.93
+```
+
 ## Usage and cost
 
 Every response carries what OpenCode charged at `providerMetadata.opencode.usage`, on `generateText`, at the end of
-`streamText` (`await result.providerMetadata`) and on `embed`. `generateImage` keeps only each image's metadata at the top
+`streamText` (`await result.providerMetadata`), on `embed` and on `experimental_decide`. `generateImage` keeps only each image's metadata at the top
 level, so an image request's is on each call, at `calls[i].providerMetadata.opencode.usage`:
 
 - `cost`: USD charged to the balance or the next invoice, `0` when the model is free or Go's allowance covers it. For a

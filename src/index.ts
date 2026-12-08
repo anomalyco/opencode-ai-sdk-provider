@@ -5,6 +5,7 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { createXai } from "@ai-sdk/xai"
 import {
   type EmbeddingModelV4,
+  type Experimental_DecisionModelV4,
   type ImageModelV4,
   type LanguageModelV4,
   type LanguageModelV4CallOptions,
@@ -14,13 +15,16 @@ import {
 } from "@ai-sdk/provider"
 import { loadApiKey, withoutTrailingSlash, type FetchFunction } from "@ai-sdk/provider-utils"
 import { z } from "zod"
-import { imageModels, models, outputLimits } from "./models.js"
+import { decisionModels, imageModels, models, outputLimits } from "./models.js"
 
 /** A model OpenCode serves, `opencode-go/<model>` for Go, or `<connection key>/<model>` for a workspace connection. */
 export type OpenCodeModelId = keyof typeof models | (string & {})
 
 /** An image model OpenCode serves. */
 export type OpenCodeImageModelId = keyof typeof imageModels | (string & {})
+
+/** A decision model OpenCode serves. */
+export type OpenCodeDecisionModelId = keyof typeof decisionModels | (string & {})
 
 /** The API a language model is called through. */
 export type OpenCodeProtocol = "messages" | "responses" | "chat" | "google"
@@ -56,6 +60,10 @@ export interface OpenCodeProvider extends ProviderV4 {
   textEmbeddingModel(modelId: string): EmbeddingModelV4
   /** Calls the model through its images API: OpenAI Images, Gemini `generateContent` or xAI Images. */
   imageModel(modelId: OpenCodeImageModelId): ImageModelV4
+  /** Answers questions about a state with `experimental_decide`, through OpenAI's Decisions API, for every decision model. */
+  decisionModel(modelId: OpenCodeDecisionModelId): Experimental_DecisionModelV4
+  /** The same as `decisionModel`, under the name `experimental_evaluate` and default-provider lookups use. */
+  evaluationModel(modelId: OpenCodeDecisionModelId): Experimental_DecisionModelV4
 }
 
 /**
@@ -127,6 +135,7 @@ export function createOpenCode(settings: OpenCodeProviderSettings = {}): OpenCod
   const wrap = (model: LanguageModelV4) => withUsage(model, settings.sessionId)
   const languageModel = (modelId: string) => wrap(clients[protocol(modelId)](modelId))
   const embeddingModel = (modelId: string) => withEmbeddingUsage(openai.embedding(modelId))
+  const decisionModel = (modelId: string) => withDecisionUsage(openai.decisionModel(modelId))
 
   return Object.assign((modelId: string) => languageModel(modelId), {
     specificationVersion: "v4" as const,
@@ -137,6 +146,8 @@ export function createOpenCode(settings: OpenCodeProviderSettings = {}): OpenCod
     google: (modelId: string) => wrap(clients.google(modelId)),
     embeddingModel,
     textEmbeddingModel: embeddingModel,
+    decisionModel,
+    evaluationModel: decisionModel,
     imageModel: (modelId: string) =>
       withImageUsage((fetch) => images[imageAPI(modelId)](modelId, fetch), settings.fetch ?? globalThis.fetch),
   })
@@ -369,6 +380,19 @@ function withEmbeddingUsage(model: EmbeddingModelV4): EmbeddingModelV4 {
     },
     doEmbed: async (options) => {
       const result = await model.doEmbed(options)
+      return { ...result, providerMetadata: addUsage(result.providerMetadata, readUsage(result.response?.body)) }
+    },
+  }
+}
+
+function withDecisionUsage(model: Experimental_DecisionModelV4): Experimental_DecisionModelV4 {
+  return {
+    specificationVersion: "v4",
+    provider: model.provider,
+    modelId: model.modelId,
+    supportedQuestionTypes: model.supportedQuestionTypes,
+    doDecide: async (options) => {
+      const result = await model.doDecide(options)
       return { ...result, providerMetadata: addUsage(result.providerMetadata, readUsage(result.response?.body)) }
     },
   }
