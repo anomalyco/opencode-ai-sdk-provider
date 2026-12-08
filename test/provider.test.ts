@@ -35,119 +35,127 @@ const geminiUsage = { promptTokenCount: 9, candidatesTokenCount: 14, totalTokenC
 const server = Bun.serve({
   port: 0,
   async fetch(request) {
-    const url = new URL(request.url)
-    const body = await request.json()
-    requests.push({ path: url.pathname, headers: request.headers, body })
-    if (url.pathname.startsWith("/google/v1beta/models/")) {
-      const parts = url.pathname.includes("image")
-        ? [{ inlineData: { mimeType: "image/png", data: "aGk=" } }]
-        : [{ text: "Hi" }]
-      const candidate = { content: { role: "model", parts }, finishReason: "STOP", index: 0 }
-      if (url.pathname.endsWith(":streamGenerateContent"))
-        return sse([{ candidates: [candidate], usageMetadata: geminiUsage }])
-      return Response.json({ candidates: [candidate], usageMetadata: geminiUsage })
-    }
-    if (url.pathname === "/openai/v1/decisions")
-      return Response.json({
-        model: body.model,
-        usage: { input_tokens: 9, output_tokens: 14, ...billing },
-        answers: [{ type: "predicate", name: "is_bug", probability: 0.9 }],
-      })
-    if (url.pathname === "/openai/v1/embeddings")
-      return Response.json({
-        object: "list",
-        model: body.model,
-        data: [{ object: "embedding", index: 0, embedding: [0.1, 0.2] }],
-        usage: { prompt_tokens: 9, total_tokens: 9, ...billing },
-      })
-    if (url.pathname === "/xai/v1/images/generations")
-      return Response.json({ data: [{ b64_json: "aGk=" }], usage: billing })
-    if (url.pathname === "/openai/v1/responses" && body.stream) {
-      const response = {
-        id: "resp_1",
-        object: "response",
-        created_at: 1,
-        model: body.model,
-        status: "in_progress",
-        output: [],
-      }
-      const message = { type: "message", id: "msg_1", role: "assistant", status: "completed", content: [] }
-      return sse([
-        { type: "response.created", sequence_number: 0, response },
-        { type: "response.output_item.added", sequence_number: 1, output_index: 0, item: message },
-        {
-          type: "response.output_text.delta",
-          sequence_number: 2,
-          item_id: "msg_1",
-          output_index: 0,
-          content_index: 0,
-          delta: "Hi",
-          logprobs: [],
-        },
-        {
-          type: "response.output_item.done",
-          sequence_number: 3,
-          output_index: 0,
-          item: { ...message, content: [{ type: "output_text", text: "Hi", annotations: [] }] },
-        },
-        {
-          type: "response.completed",
-          sequence_number: 4,
-          response: { ...response, status: "completed", usage: responseUsage },
-        },
-      ])
-    }
-    if (url.pathname === "/openai/v1/images/generations")
-      return Response.json({
-        created: 1,
-        data: [{ b64_json: "aGk=" }],
-        usage: { input_tokens: 9, output_tokens: 14, ...billing },
-      })
-    if (url.pathname === "/openai/v1/responses")
-      return Response.json({
-        id: "resp_1",
-        object: "response",
-        created_at: 1,
-        model: body.model,
-        status: "completed",
-        output: [
-          {
-            type: "message",
-            id: "msg_1",
-            role: "assistant",
-            status: "completed",
-            content: [{ type: "output_text", text: "Hi", annotations: [] }],
-          },
-        ],
-        usage: responseUsage,
-      })
-    if (url.pathname === "/anthropic/v1/messages") {
-      return Response.json({
-        id: "msg_1",
-        type: "message",
-        role: "assistant",
-        model: body.model,
-        content: [{ type: "text", text: "Hi" }],
-        stop_reason: "end_turn",
-        usage: { input_tokens: 9, output_tokens: 14, ...billing },
-      })
-    }
-    const chunk = { id: "c1", object: "chat.completion.chunk", created: 1, model: body.model }
-    if (body.stream)
-      return sse([
-        { ...chunk, choices: [{ index: 0, delta: { role: "assistant", content: "Hi" }, finish_reason: null }] },
-        { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
-        { ...chunk, choices: [], usage: { prompt_tokens: 9, completion_tokens: 14, total_tokens: 23, ...billing } },
-      ])
-    return Response.json({
-      ...chunk,
-      object: "chat.completion",
-      choices: [{ index: 0, message: { role: "assistant", content: "Hi" }, finish_reason: "stop" }],
-      usage: { prompt_tokens: 9, completion_tokens: 14, total_tokens: 23, ...billing },
-    })
+    const response = await respond(request)
+    response.headers.set("x-opencode-log-id", "log_1")
+    return response
   },
 })
 afterAll(() => server.stop(true))
+
+// Go's paths are OpenCode's under /go, so they answer the same.
+async function respond(request: Request) {
+  const url = new URL(request.url)
+  const body = await request.json()
+  requests.push({ path: url.pathname, headers: request.headers, body })
+  url.pathname = url.pathname.replace(/^\/go\//, "/")
+  if (url.pathname.startsWith("/google/v1beta/models/")) {
+    const parts = url.pathname.includes("image")
+      ? [{ inlineData: { mimeType: "image/png", data: "aGk=" } }]
+      : [{ text: "Hi" }]
+    const candidate = { content: { role: "model", parts }, finishReason: "STOP", index: 0 }
+    if (url.pathname.endsWith(":streamGenerateContent"))
+      return sse([{ candidates: [candidate], usageMetadata: geminiUsage }])
+    return Response.json({ candidates: [candidate], usageMetadata: geminiUsage })
+  }
+  if (url.pathname === "/openai/v1/decisions")
+    return Response.json({
+      model: body.model,
+      usage: { input_tokens: 9, output_tokens: 14, ...billing },
+      answers: [{ type: "predicate", name: "is_bug", probability: 0.9 }],
+    })
+  if (url.pathname === "/openai/v1/embeddings")
+    return Response.json({
+      object: "list",
+      model: body.model,
+      data: [{ object: "embedding", index: 0, embedding: [0.1, 0.2] }],
+      usage: { prompt_tokens: 9, total_tokens: 9, ...billing },
+    })
+  if (url.pathname === "/xai/v1/images/generations")
+    return Response.json({ data: [{ b64_json: "aGk=" }], usage: billing })
+  if (url.pathname === "/openai/v1/responses" && body.stream) {
+    const response = {
+      id: "resp_1",
+      object: "response",
+      created_at: 1,
+      model: body.model,
+      status: "in_progress",
+      output: [],
+    }
+    const message = { type: "message", id: "msg_1", role: "assistant", status: "completed", content: [] }
+    return sse([
+      { type: "response.created", sequence_number: 0, response },
+      { type: "response.output_item.added", sequence_number: 1, output_index: 0, item: message },
+      {
+        type: "response.output_text.delta",
+        sequence_number: 2,
+        item_id: "msg_1",
+        output_index: 0,
+        content_index: 0,
+        delta: "Hi",
+        logprobs: [],
+      },
+      {
+        type: "response.output_item.done",
+        sequence_number: 3,
+        output_index: 0,
+        item: { ...message, content: [{ type: "output_text", text: "Hi", annotations: [] }] },
+      },
+      {
+        type: "response.completed",
+        sequence_number: 4,
+        response: { ...response, status: "completed", usage: responseUsage },
+      },
+    ])
+  }
+  if (url.pathname === "/openai/v1/images/generations")
+    return Response.json({
+      created: 1,
+      data: [{ b64_json: "aGk=" }],
+      usage: { input_tokens: 9, output_tokens: 14, ...billing },
+    })
+  if (url.pathname === "/openai/v1/responses")
+    return Response.json({
+      id: "resp_1",
+      object: "response",
+      created_at: 1,
+      model: body.model,
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          id: "msg_1",
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_text", text: "Hi", annotations: [] }],
+        },
+      ],
+      usage: responseUsage,
+    })
+  if (url.pathname === "/anthropic/v1/messages") {
+    return Response.json({
+      id: "msg_1",
+      type: "message",
+      role: "assistant",
+      model: body.model,
+      content: [{ type: "text", text: "Hi" }],
+      stop_reason: "end_turn",
+      usage: { input_tokens: 9, output_tokens: 14, ...billing },
+    })
+  }
+  const chunk = { id: "c1", object: "chat.completion.chunk", created: 1, model: body.model }
+  if (body.stream)
+    return sse([
+      { ...chunk, choices: [{ index: 0, delta: { role: "assistant", content: "Hi" }, finish_reason: null }] },
+      { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+      { ...chunk, choices: [], usage: { prompt_tokens: 9, completion_tokens: 14, total_tokens: 23, ...billing } },
+    ])
+  return Response.json({
+    ...chunk,
+    object: "chat.completion",
+    choices: [{ index: 0, message: { role: "assistant", content: "Hi" }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 9, completion_tokens: 14, total_tokens: 23, ...billing },
+  })
+}
 
 const opencode = createOpenCode({ apiKey: "test", baseURL: server.url.href })
 
@@ -216,6 +224,51 @@ describe("session", () => {
   })
 })
 
+describe("go", () => {
+  test("Go's models go to Go's paths, without the opencode-go/ prefix", async () => {
+    await generateText({ model: opencode.go("some-model"), prompt: "hi" })
+    expect(requests.at(-1)?.path).toBe("/go/openai/v1/chat/completions")
+    expect(requests.at(-1)?.body.model).toBe("some-model")
+    await generateText({ model: opencode.go("opencode-go/claude-x"), prompt: "hi" })
+    expect(requests.at(-1)?.path).toBe("/go/anthropic/v1/messages")
+    expect(requests.at(-1)?.body.model).toBe("claude-x")
+  })
+
+  test("Go's embedding and decision models carry the session too", async () => {
+    const providerOptions = { opencode: { sessionId: "ses_go" } }
+    const embedded = await embed({ model: opencode.go.embeddingModel("some-embedding"), value: "hi", providerOptions })
+    expect(requests.at(-1)?.path).toBe("/go/openai/v1/embeddings")
+    expect(requests.at(-1)?.headers.get("x-opencode-session")).toBe("ses_go")
+    expect(embedded.providerMetadata?.opencode?.usage).toEqual(usage)
+    await experimental_decide({
+      model: opencode.go.decisionModel("some-decision"),
+      state: "The checkout page is blank.",
+      questions: { is_bug: { type: "boolean", instructions: "Is this a software defect?" } },
+      providerOptions,
+    })
+    expect(requests.at(-1)?.path).toBe("/go/openai/v1/decisions")
+    expect(requests.at(-1)?.headers.get("x-opencode-session")).toBe("ses_go")
+  })
+
+  test("Go has no image models", () => {
+    expect(() => opencode.go.imageModel("gpt-image-2.5-sunburst")).toThrow("OpenCode Go serves no image models.")
+  })
+})
+
+describe("requestId", () => {
+  test("each kind of response carries its x-opencode-log-id", async () => {
+    const generated = await generateText({ model: opencode.chat("some-model"), prompt: "hi" })
+    expect(generated.providerMetadata?.opencode?.requestId).toBe("log_1")
+    const streamed = streamText({ model: opencode.responses("gpt-5.6-sol"), prompt: "hi" })
+    await streamed.consumeStream()
+    expect((await streamed.providerMetadata)?.opencode?.requestId).toBe("log_1")
+    const embedded = await embed({ model: opencode.embeddingModel("some-embedding"), value: "hi" })
+    expect(embedded.providerMetadata?.opencode?.requestId).toBe("log_1")
+    const image = await generateImage({ model: opencode.imageModel("gpt-image-2.5-sunburst"), prompt: "a dot" })
+    expect(image.calls[0].providerMetadata?.opencode).toMatchObject({ requestId: "log_1" })
+  })
+})
+
 describe("usage", () => {
   test("a Responses stream reports it from response.completed", async () => {
     const result = streamText({ model: opencode.responses("gpt-5.6-sol"), prompt: "hi" })
@@ -254,7 +307,7 @@ describe("usage", () => {
     ]) {
       const result = await generateImage({ model: opencode.imageModel(id), prompt: "a dot" })
       expect(requests.at(-1)?.path).toBe(path)
-      expect(result.calls[0].providerMetadata?.opencode).toEqual({ images: [{}], usage })
+      expect(result.calls[0].providerMetadata?.opencode).toEqual({ images: [{}], requestId: "log_1", usage })
     }
   })
 
@@ -262,7 +315,7 @@ describe("usage", () => {
   test("an image response reports it on its call", async () => {
     const result = await generateImage({ model: opencode.imageModel("gpt-image-2.5-sunburst"), prompt: "a dot" })
     expect(requests.at(-1)?.path).toBe("/openai/v1/images/generations")
-    expect(result.calls[0].providerMetadata?.opencode).toEqual({ images: [{}], usage })
+    expect(result.calls[0].providerMetadata?.opencode).toEqual({ images: [{}], requestId: "log_1", usage })
   })
 
   test("generate reports OpenCode's billing in providerMetadata.opencode.usage", async () => {

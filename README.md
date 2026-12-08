@@ -22,8 +22,8 @@ providerMetadata?.opencode?.usage
 ```
 
 The key is read from `OPENCODE_API_KEY`: a service account key from your workspace in the
-[OpenCode Console](https://opencode.ai/console). `createOpenCode` takes `apiKey`, `baseURL`, `headers` and
-`fetch` to configure another instance:
+[OpenCode Console](https://opencode.ai/console). `createOpenCode` takes `apiKey`, `baseURL`, `headers`,
+`fetch` and `sessionId` to configure another instance:
 
 ```ts
 import { createOpenCode } from "@opencode/ai-sdk-provider"
@@ -31,28 +31,35 @@ import { createOpenCode } from "@opencode/ai-sdk-provider"
 const opencode = createOpenCode({ apiKey: process.env.MY_OPENCODE_KEY })
 ```
 
+On Cloudflare Workers without `nodejs_compat` there's no `process.env`, so pass `apiKey` from the Worker's `env`.
+
 ## Models
 
-`opencode(id)` takes any model ID OpenCode lists, and a provider before the model:
+`opencode(id)` takes any model ID OpenCode lists, or a workspace connection's model after the connection's key:
 
 ```ts
 opencode("gpt-5.6-sol") // OpenCode's models
-opencode("opencode-go/glm-5.3") // OpenCode Go
 opencode("console-openrouter/anthropic/claude-sonnet-4-6") // a workspace connection, billed to its own key
 ```
 
-Go models need an active Go subscription and a session ID per conversation. Pass it per call, or once for every call
-the provider makes:
+`opencode.go` is OpenCode Go: its language, embedding and decision models, on Go's own paths and billed to the Go
+subscription's allowance. It has the same methods as `opencode` except `imageModel`, since Go serves no image models.
+Go needs an active subscription and a session ID per conversation. Pass it per call, or once for every call the
+provider makes:
 
 ```ts
 await generateText({
-  model: opencode("opencode-go/glm-5.3"),
+  model: opencode.go("glm-5.3"),
   prompt: "…",
   providerOptions: { opencode: { sessionId: conversationID } },
 })
 
 const opencode = createOpenCode({ sessionId: conversationID })
+await embed({ model: opencode.go.embeddingModel("text-embedding-3-small"), value: "…" })
 ```
+
+`opencode("opencode-go/glm-5.3")` reaches Go too, but a workspace without Go gets "Model is unavailable" there, where
+`opencode.go` answers that Go is required.
 
 It goes out as the `x-opencode-session` header. Send one for any conversation, not only on Go: OpenCode routes a
 session's requests together so its prompt cache stays warm.
@@ -110,8 +117,12 @@ answers.is_bug.probability // 0.93
 ## Usage and cost
 
 Every response carries what OpenCode charged at `providerMetadata.opencode.usage`, on `generateText`, at the end of
-`streamText` (`await result.providerMetadata`), on `embed` and on `experimental_decide`. `generateImage` keeps only each image's metadata at the top
-level, so an image request's is on each call, at `calls[i].providerMetadata.opencode.usage`:
+`streamText` (`await result.providerMetadata`), on `embed` and on `experimental_decide`. `generateImage` keeps only
+each image's metadata at the top level, so an image request's is on each call, at
+`calls[i].providerMetadata.opencode.usage`. Beside it, `providerMetadata.opencode.requestId` is the request's ID in
+OpenCode's request logs: send it with any question to support.
+
+The usage fields:
 
 - `cost`: USD charged to the balance or the next invoice, `0` when the model is free or Go's allowance covers it. For a
   workspace connection it's an estimate of what the provider charges, with `estimated: true`, or the provider's own
