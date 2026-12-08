@@ -50,9 +50,9 @@ async function respond(request: Request) {
   url.pathname = url.pathname.replace(/^\/go\//, "/")
   // A connection's URL takes each API's own paths, which answer the same here.
   url.pathname = url.pathname
-    .replace(/^\/custom\/[^/]+\/v1\/messages$/, "/anthropic/v1/messages")
-    .replace(/^\/custom\/[^/]+\/v1\//, "/openai/v1/")
-    .replace(/^\/custom\/[^/]+\/v1beta\//, "/google/v1beta/")
+    .replace(/^\/custom\/[^/]+\/messages$/, "/anthropic/v1/messages")
+    .replace(/^\/custom\/[^/]+\/models\//, "/google/v1beta/models/")
+    .replace(/^\/custom\/[^/]+\//, "/openai/v1/")
   if (url.pathname.startsWith("/google/v1beta/models/")) {
     const parts = url.pathname.includes("image")
       ? [{ inlineData: { mimeType: "image/png", data: "aGk=" } }]
@@ -265,20 +265,20 @@ describe("connection", () => {
 
   test("a connection's models go to its URL, in the API their name suggests", async () => {
     await generateText({ model: acme("some-model"), prompt: "hi" })
-    expect(requests.at(-1)?.path).toBe("/custom/conn_acme/v1/chat/completions")
+    expect(requests.at(-1)?.path).toBe("/custom/conn_acme/chat/completions")
     await generateText({ model: acme("anthropic/claude-x"), prompt: "hi" })
-    expect(requests.at(-1)?.path).toBe("/custom/conn_acme/v1/messages")
+    expect(requests.at(-1)?.path).toBe("/custom/conn_acme/messages")
     expect(requests.at(-1)?.body.model).toBe("anthropic/claude-x")
     const generated = await generateText({ model: acme("gemini-x"), prompt: "hi" })
-    expect(requests.at(-1)?.path).toBe("/custom/conn_acme/v1beta/models/gemini-x:generateContent")
+    expect(requests.at(-1)?.path).toBe("/custom/conn_acme/models/gemini-x:generateContent")
     expect(generated.providerMetadata?.opencode?.usage).toEqual(usage)
   })
 
   test("a connection's embedding and image models go to its URL", async () => {
     await embed({ model: acme.embeddingModel("some-embedding"), value: "hi" })
-    expect(requests.at(-1)?.path).toBe("/custom/conn_acme/v1/embeddings")
+    expect(requests.at(-1)?.path).toBe("/custom/conn_acme/embeddings")
     await generateImage({ model: acme.imageModel("some-image-model"), prompt: "a dot" })
-    expect(requests.at(-1)?.path).toBe("/custom/conn_acme/v1/images/generations")
+    expect(requests.at(-1)?.path).toBe("/custom/conn_acme/images/generations")
   })
 
   test("a connection has no decision models", () => {

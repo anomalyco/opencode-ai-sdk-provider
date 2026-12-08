@@ -163,7 +163,8 @@ export function createOpenCode(settings: OpenCodeProviderSettings = {}): OpenCod
   const apiKey = () =>
     loadApiKey({ apiKey: settings.apiKey, environmentVariableName: "OPENCODE_API_KEY", description: "OpenCode" })
   const common = { apiKey, shared: { headers: settings.headers, fetch: settings.fetch }, sessionId: settings.sessionId }
-  // OpenCode's and Go's paths name each API; a connection's URL takes each API's own paths.
+  // OpenCode's and Go's paths name each API. A connection's URL stands for the connection's own base URL, version
+  // included, so each API's paths go right after it.
   const apis = (root: string) => ({
     anthropic: `${root}/anthropic/v1`,
     openai: `${root}/openai/v1`,
@@ -184,7 +185,7 @@ export function createOpenCode(settings: OpenCodeProviderSettings = {}): OpenCod
       const root = `${baseURL}/custom/${encodeURIComponent(connectionId)}`
       const connection = providerModels({
         ...common,
-        paths: { anthropic: `${root}/v1`, openai: `${root}/v1`, google: `${root}/v1beta`, xai: `${root}/v1` },
+        paths: { anthropic: root, openai: root, google: root, xai: root },
         prefix: "",
       })
       const noDecisions = (modelId: string): Experimental_DecisionModelV4 => {
