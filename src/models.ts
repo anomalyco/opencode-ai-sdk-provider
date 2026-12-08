@@ -147,3 +147,14 @@ export const imageModels = {
   "gpt-image-2.5-sunburst": "openai",
   "grok-imagine-image-2.0": "xai",
 } as const
+
+export const decisionModels = {
+  "gemini-decision-1": "decisions",
+  "gpt-6-luna-decision": "decisions",
+  "jev-1.13": "decisions",
+  "jev-1.13-free": "decisions",
+  "jev-1.14": "decisions",
+  "opencode-go/gemini-decision-1": "decisions",
+  "opencode-go/gpt-6-luna-decision": "decisions",
+  "opencode-go/jev-1.14": "decisions",
+} as const

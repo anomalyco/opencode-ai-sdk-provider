@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { embed, generateImage, generateText, streamText } from "ai"
+import { embed, experimental_decide, generateImage, generateText, streamText } from "ai"
 import { createOpenCode, imageAPI, protocol } from "../src/index.js"
 import { outputLimits } from "../src/models.js"
 
@@ -47,6 +47,12 @@ const server = Bun.serve({
         return sse([{ candidates: [candidate], usageMetadata: geminiUsage }])
       return Response.json({ candidates: [candidate], usageMetadata: geminiUsage })
     }
+    if (url.pathname === "/openai/v1/decisions")
+      return Response.json({
+        model: body.model,
+        usage: { input_tokens: 9, output_tokens: 14, ...billing },
+        answers: [{ type: "predicate", name: "is_bug", probability: 0.9 }],
+      })
     if (url.pathname === "/openai/v1/embeddings")
       return Response.json({
         object: "list",
@@ -223,6 +229,17 @@ describe("usage", () => {
     const streamed = streamText({ model: opencode.google("gemini-3.5-flash"), prompt: "hi" })
     await streamed.consumeStream()
     expect((await streamed.providerMetadata)?.opencode?.usage).toEqual(usage)
+  })
+
+  test("a decision reports it", async () => {
+    const result = await experimental_decide({
+      model: opencode.decisionModel("jev-1.14"),
+      state: "The checkout page is blank after clicking Pay.",
+      questions: { is_bug: { type: "boolean", instructions: "Is this a software defect?" } },
+    })
+    expect(requests.at(-1)?.path).toBe("/openai/v1/decisions")
+    expect(result.answers.is_bug).toMatchObject({ probability: 0.9 })
+    expect(result.providerMetadata?.opencode?.usage).toEqual(usage)
   })
 
   test("an embedding reports it", async () => {

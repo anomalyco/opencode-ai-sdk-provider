@@ -3,7 +3,8 @@
 import { fileURLToPath } from "node:url"
 
 // Regenerates src/models.ts from OpenCode's public model lists: each chat model's ID and the protocol it's served in
-// natively, each Messages model's output limit, and each image model's ID and the images API it's served in. The publish
+// natively, each Messages model's output limit, each image model's ID and the images API it's served in, and each
+// decision model's ID. The publish
 // workflow runs it before each release, so new models skip the name guesses in src/index.ts.
 const protocols = {
   messages: "messages",
@@ -50,6 +51,10 @@ const images = zen
     return path in imageAPIs ? [[model.id, imageAPIs[path as keyof typeof imageAPIs]] as const] : []
   })
 
+const decisions = [...zen.map((model) => ["", model] as const), ...go.map((model) => ["opencode-go/", model] as const)]
+  .filter(([, model]) => model.type === "decision")
+  .map(([prefix, model]) => [prefix + model.id, "decisions"] as const)
+
 const entries = (rows: ReadonlyArray<readonly [string, string]>) =>
   [...rows]
     .sort(([a], [b]) => a.localeCompare(b))
@@ -73,6 +78,10 @@ await Bun.write(
     ...entries(images),
     "} as const",
     "",
+    "export const decisionModels = {",
+    ...entries(decisions),
+    "} as const",
+    "",
   ].join("\n"),
 )
-console.log(`wrote ${chat.length} models and ${images.length} image models`)
+console.log(`wrote ${chat.length} models, ${images.length} image models and ${decisions.length} decision models`)
