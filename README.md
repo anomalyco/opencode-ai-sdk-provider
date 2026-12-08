@@ -35,11 +35,19 @@ On Cloudflare Workers without `nodejs_compat` there's no `process.env`, so pass 
 
 ## Models
 
-`opencode(id)` takes any model ID OpenCode lists, or a workspace connection's model after the connection's key:
+`opencode(id)` takes any model ID OpenCode lists:
 
 ```ts
-opencode("gpt-5.6-sol") // OpenCode's models
-opencode("console-openrouter/anthropic/claude-sonnet-4-6") // a workspace connection, billed to its own key
+opencode("gpt-5.6-sol")
+```
+
+`opencode.connection(id)` is one of your workspace's provider connections, by the connection ID on its page in the
+Console (`conn_…`), billed to the connection's own key. It has language, embedding and image models, picking each
+model's API by its name; OpenCode translates a request in another API to the one the connection's model takes:
+
+```ts
+const openrouter = opencode.connection("conn_01JX…")
+await generateText({ model: openrouter("anthropic/claude-sonnet-4-6"), prompt: "…" })
 ```
 
 `opencode.go` is OpenCode Go: its language, embedding and decision models, on Go's own paths and billed to the Go

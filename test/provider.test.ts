@@ -48,6 +48,11 @@ async function respond(request: Request) {
   const body = await request.json()
   requests.push({ path: url.pathname, headers: request.headers, body })
   url.pathname = url.pathname.replace(/^\/go\//, "/")
+  // A connection's URL takes each API's own paths, which answer the same here.
+  url.pathname = url.pathname
+    .replace(/^\/custom\/[^/]+\/v1\/messages$/, "/anthropic/v1/messages")
+    .replace(/^\/custom\/[^/]+\/v1\//, "/openai/v1/")
+    .replace(/^\/custom\/[^/]+\/v1beta\//, "/google/v1beta/")
   if (url.pathname.startsWith("/google/v1beta/models/")) {
     const parts = url.pathname.includes("image")
       ? [{ inlineData: { mimeType: "image/png", data: "aGk=" } }]
@@ -252,6 +257,32 @@ describe("go", () => {
 
   test("Go has no image models", () => {
     expect(() => opencode.go.imageModel("gpt-image-2.5-sunburst")).toThrow("OpenCode Go serves no image models.")
+  })
+})
+
+describe("connection", () => {
+  const acme = opencode.connection("conn_acme")
+
+  test("a connection's models go to its URL, in the API their name suggests", async () => {
+    await generateText({ model: acme("some-model"), prompt: "hi" })
+    expect(requests.at(-1)?.path).toBe("/custom/conn_acme/v1/chat/completions")
+    await generateText({ model: acme("anthropic/claude-x"), prompt: "hi" })
+    expect(requests.at(-1)?.path).toBe("/custom/conn_acme/v1/messages")
+    expect(requests.at(-1)?.body.model).toBe("anthropic/claude-x")
+    const generated = await generateText({ model: acme("gemini-x"), prompt: "hi" })
+    expect(requests.at(-1)?.path).toBe("/custom/conn_acme/v1beta/models/gemini-x:generateContent")
+    expect(generated.providerMetadata?.opencode?.usage).toEqual(usage)
+  })
+
+  test("a connection's embedding and image models go to its URL", async () => {
+    await embed({ model: acme.embeddingModel("some-embedding"), value: "hi" })
+    expect(requests.at(-1)?.path).toBe("/custom/conn_acme/v1/embeddings")
+    await generateImage({ model: acme.imageModel("some-image-model"), prompt: "a dot" })
+    expect(requests.at(-1)?.path).toBe("/custom/conn_acme/v1/images/generations")
+  })
+
+  test("a connection has no decision models", () => {
+    expect(() => acme.decisionModel("jev-1.14")).toThrow("Provider connections serve no decision models.")
   })
 })
 
