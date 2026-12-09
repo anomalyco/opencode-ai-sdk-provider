@@ -119,7 +119,7 @@ const { answers } = await decide({
 answers.is_bug.probability // 0.93
 ```
 
-## Usage and cost
+## Usage
 
 Every response carries what OpenCode charged at `providerMetadata.opencode.usage`, on `generateText`, at the end of
 `streamText` (`await result.providerMetadata`), on `embed` and on `experimental_decide`. `generateImage` keeps only
