@@ -72,6 +72,7 @@ export const models = {
   "minimax-m3": "chat",
   "mistral-large-4": "chat",
   "muse-ember-1.0": "responses",
+  "muse-ember-1.1-free": "responses",
   "muse-spark-1.2": "responses",
   "muse-spark-1.3": "responses",
   "muse-wonder-1.0": "responses",
@@ -99,6 +100,7 @@ export const models = {
   "opencode-go/minimax-m3": "messages",
   "opencode-go/minimax-m3.1-flash": "chat",
   "opencode-go/minimax-m4": "chat",
+  "opencode-go/muse-ember-1.1-free": "responses",
   "opencode-go/muse-spark-1.2-contributor": "responses",
   "opencode-go/muse-spark-1.3-contributor": "responses",
   "opencode-go/qwen3.7-plus": "messages",
@@ -111,9 +113,9 @@ export const models = {
   "qwen3.6-plus": "messages",
   "qwen3.8-flash": "messages",
   "qwen3.8-max": "chat",
+  "qwen3.8-omni-flash": "chat",
   "seaglass-alpha-free": "chat",
   "subq-savant-1.4-free": "responses",
-  "tinsel-alpha-free": "responses",
 } as const
 
 export const outputLimits: Partial<Record<string, number>> = {
