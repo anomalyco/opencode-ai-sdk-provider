@@ -13,7 +13,7 @@ import { opencode } from "@opencode/ai-sdk-provider"
 import { generateText } from "ai"
 
 const { text, providerMetadata } = await generateText({
-  model: opencode("claude-sonnet-5-5"),
+  model: opencode("kimi-k3"),
   prompt: "Write a haiku about the sea.",
 })
 
@@ -38,7 +38,9 @@ On Cloudflare Workers without `nodejs_compat` there's no `process.env`, so pass 
 `opencode(id)` takes any model ID OpenCode lists:
 
 ```ts
-opencode("gpt-5.6-sol")
+opencode("glm-5.3")
+opencode("deepseek-v4.1-flash")
+opencode("claude-sonnet-5-5")
 ```
 
 `opencode.connection(id)` is one of your workspace's provider connections, by the connection ID on its page in the
@@ -47,7 +49,7 @@ model's API by its name; OpenCode translates a request in another API to the one
 
 ```ts
 const openrouter = opencode.connection("conn_01JX…")
-await generateText({ model: openrouter("anthropic/claude-sonnet-4-6"), prompt: "…" })
+await generateText({ model: openrouter("moonshotai/kimi-k3"), prompt: "…" })
 ```
 
 `opencode.go` is OpenCode Go: its language, embedding and decision models, on Go's own paths and billed to the Go
@@ -63,7 +65,7 @@ await generateText({
 })
 
 const opencode = createOpenCode({ sessionId: conversationID })
-await embed({ model: opencode.go.embeddingModel("text-embedding-3-small"), value: "…" })
+await embed({ model: opencode.go.embeddingModel("qwen3-embedding-8b"), value: "…" })
 ```
 
 It goes out as the `x-opencode-session` header. Send one for any conversation, not only on Go: OpenCode routes a
@@ -76,7 +78,7 @@ such as a workspace connection's, is matched by name (`claude-*`, `gpt-*`, `gemi
 OpenCode translates a request sent in another API, so every model works whichever API it's sent in. To choose one:
 
 ```ts
-opencode.messages("console-acme/my-claude")
+opencode.messages("qwen3.6-plus")
 opencode.responses(id)
 opencode.chat(id)
 opencode.google(id)
@@ -88,7 +90,7 @@ Embeddings use OpenAI's embeddings API for every embedding model:
 import { embed } from "ai"
 
 const { embedding, providerMetadata } = await embed({
-  model: opencode.embeddingModel("text-embedding-3-small"),
+  model: opencode.embeddingModel("qwen3-embedding-8b"),
   value: "sunny day at the beach",
 })
 ```
@@ -119,24 +121,27 @@ const { answers } = await decide({
 answers.is_bug.probability // 0.93
 ```
 
-## Usage
+## Cost
 
-Every response carries what OpenCode charged at `providerMetadata.opencode.usage`, on `generateText`, at the end of
-`streamText` (`await result.providerMetadata`), on `embed` and on `experimental_decide`. `generateImage` keeps only
-each image's metadata at the top level, so an image request's is on each call, at
-`calls[i].providerMetadata.opencode.usage`. Beside it, `providerMetadata.opencode.requestId` is the request's ID in
-OpenCode's request logs: send it with any question to support.
+Every response reports what the request cost at `providerMetadata.opencode.usage`. A stream reports it when it
+finishes.
 
-The usage fields:
+```ts
+const { providerMetadata } = await generateText({ model: opencode("kimi-k3"), prompt: "Say hi" })
 
-- `cost`: USD charged to the balance or the next invoice, `0` when the model is free or Go's allowance covers it. For a
-  workspace connection it's an estimate of what the provider charges, with `estimated: true`, or the provider's own
-  figure when it reports one. Absent for a model without a price.
+providerMetadata?.opencode?.usage
+// { cost: 0.00041, listCost: 0.00041, billingSource: "balance", tokens: { input: 12, output: 24, ... } }
+```
+
+- `cost`: USD charged to your balance, `0` when the model is free or Go covers it. For a connected provider, an
+  estimate of what that provider charges.
 - `listCost`: USD at the model's list price.
 - `billingSource`: `free`, `balance`, `go`, `go-plus` or `byok`.
-- `allowance`: Go allowance used, in USD.
-- `tokens`: the tokens billed: `input` (excluding cache reads and writes), `output` (including `reasoning`),
-  `reasoning`, `cacheRead`, `cacheWrite5m` and `cacheWrite1h`.
+- `tokens`: the tokens billed.
+
+`generateImage` reports it on each call, at `calls[i].providerMetadata.opencode.usage`.
+`providerMetadata.opencode.requestId` is the ID OpenCode logged the request under: include it when you contact
+support.
 
 ## License
 
