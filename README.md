@@ -121,7 +121,7 @@ const { answers } = await decide({
 answers.is_bug.probability // 0.93
 ```
 
-## Cost
+## Usage
 
 Every response reports what the request cost at `providerMetadata.opencode.usage`. A stream reports it when it
 finishes.
